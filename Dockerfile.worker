@@ -1,0 +1,23 @@
+FROM golang:1.27.5-alpine AS builder
+
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/worker/ ./cmd/worker/
+COPY internal/ ./internal/
+RUN --mount=type=cache,id=mobile-backend-go-build,target=/root/.cache/go-build,sharing=locked \
+    CGO_ENABLED=0 GOOS=linux go build -p 2 -trimpath -o /app/worker ./cmd/worker
+
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+
+RUN apk add --no-cache imagemagick imagemagick-jpeg imagemagick-webp \
+    && addgroup -S app && adduser -S -G app app
+
+COPY infra/imagemagick/policy.xml /etc/ImageMagick-7/policy.xml
+
+COPY --from=builder /app/worker /usr/local/bin/worker
+
+WORKDIR /tmp
+USER app
+
+CMD ["/usr/local/bin/worker"]

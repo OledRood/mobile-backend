@@ -1,0 +1,5 @@
+tls_server_config:
+  cert_file: /run/secrets/prometheus_tls_cert
+  key_file: /run/secrets/prometheus_tls_key
+  client_auth_type: RequireAndVerifyClientCert
+  client_ca_file: /run/secrets/telemetry_client_ca

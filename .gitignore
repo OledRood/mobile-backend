@@ -1,0 +1,35 @@
+# Local/private state
+.env
+.env.*
+!.env.example
+secrets/
+certs/private/
+*.key
+*.crt
+*.cer
+*.csr
+*.der
+*.p12
+*.pfx
+*.jks
+*.pem
+*.tfstate*
+volumes/
+data/
+backups/
+# Runtime/build artifacts
+.venv/
+__pycache__/
+*.py[cod]
+node_modules/
+dist/
+build/
+target/
+bin/
+obj/
+coverage/
+artifacts/
+*.log
+.DS_Store
+.idea/
+.vscode/

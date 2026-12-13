@@ -1,0 +1,32 @@
+server:
+  grpc_listen_address: 127.0.0.1
+  http_listen_port: 3200
+  http_tls_config:
+    cert_file: /run/secrets/tempo_tls_cert
+    key_file: /run/secrets/tempo_tls_key
+    client_auth_type: RequireAndVerifyClientCert
+    client_ca_file: /run/secrets/telemetry_client_ca
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+          tls:
+            cert_file: /run/secrets/tempo_tls_cert
+            key_file: /run/secrets/tempo_tls_key
+            client_ca_file: /run/secrets/telemetry_client_ca
+            min_version: "1.2"
+ingester:
+  lifecycler:
+    address: 127.0.0.1
+compactor:
+  compaction:
+    block_retention: 24h
+storage:
+  trace:
+    backend: local
+    local:
+      path: /var/tempo/blocks
+    wal:
+      path: /var/tempo/wal

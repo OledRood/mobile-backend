@@ -1,0 +1,25 @@
+# Attach only to an isolated test project. This makes a worker-only
+# S3 failure possible without taking the API, DB or broker off their networks.
+services:
+  api:
+    networks:
+      default: {}
+      test_observability_storage: {}
+  worker:
+    networks:
+      default: {}
+      test_observability_storage: {}
+  attachment-cleanup:
+    networks:
+      default: {}
+      test_observability_storage: {}
+  s3:
+    networks:
+      test_observability_storage: {}
+  s3-init:
+    networks:
+      default: {}
+      test_observability_storage: {}
+
+networks:
+  test_observability_storage: {}

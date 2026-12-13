@@ -1,0 +1,5 @@
+# The test runner connects to the TLS listener from the host with SAN verification.
+services:
+  otel-collector:
+    ports:
+      - "127.0.0.1:${PKI_PROBE_PORT:-24318}:4318"

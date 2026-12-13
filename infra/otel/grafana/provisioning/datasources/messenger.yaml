@@ -1,0 +1,50 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: lab-prometheus
+    type: prometheus
+    access: proxy
+    url: https://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      tlsAuth: true
+      tlsAuthWithCACert: true
+      timeInterval: 5s
+    secureJsonData: &query_tls
+      tlsCACert: ${TLS_DATA_CA}
+      tlsClientCert: ${TLS_DATA_CERT}
+      tlsClientKey: ${TLS_DATA_KEY}
+  - name: Loki
+    uid: lab-loki
+    type: loki
+    access: proxy
+    url: https://loki:3100
+    editable: false
+    jsonData:
+      tlsAuth: true
+      tlsAuthWithCACert: true
+      derivedFields:
+        - name: TraceID
+          matcherRegex: '"trace_id":"([0-9a-f]{32})"'
+          datasourceUid: lab-tempo
+          url: '$${__value.raw}'
+    secureJsonData: *query_tls
+  - name: Tempo
+    uid: lab-tempo
+    type: tempo
+    access: proxy
+    url: https://tempo:3200
+    editable: false
+    jsonData:
+      tlsAuth: true
+      tlsAuthWithCACert: true
+      tracesToLogsV2:
+        datasourceUid: lab-loki
+        spanStartTimeShift: -30s
+        spanEndTimeShift: 30s
+        tags:
+          - key: service.name
+            value: service_name
+        filterByTraceID: true
+    secureJsonData: *query_tls

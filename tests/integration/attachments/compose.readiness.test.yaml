@@ -1,0 +1,13 @@
+# Optional on a dedicated test project. The LB can still reach API when a
+# single API is disconnected from the private dependency network.
+services:
+  api:
+    networks:
+      default: {}
+      test_api_edge: {}
+  lb:
+    networks:
+      test_api_edge: {}
+
+networks:
+  test_api_edge: {}

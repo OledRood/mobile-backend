@@ -1,0 +1,27 @@
+groups:
+  - name: messenger
+    rules:
+      - alert: HighAPIErrorRate
+        expr: |
+          (
+            sum(rate(messenger_http_requests_total{route!~"/health/(live|ready)",status_class="5xx"}[30s]))
+            / clamp_min(sum(rate(messenger_http_requests_total{route!~"/health/(live|ready)"}[30s])), 0.001)
+          ) > 0.10
+          and sum(increase(messenger_http_requests_total{route!~"/health/(live|ready)"}[30s])) >= 5
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: Business API 5xx ratio above 10 percent
+          runbook: See infra/otel/runbook.md, PostgreSQL degradation.
+      - alert: GrowingQueueLag
+        expr: |
+          max by (queue) (messenger_queue_oldest_age_seconds) > 15
+          and on (queue) max by (queue) (messenger_queue_depth) >= 1
+          and on (queue) min by (queue) (messenger_queue_sample_age_seconds) < 8
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: A durable queued job has waited longer than 15 seconds
+          runbook: See infra/otel/runbook.md, stopped worker.

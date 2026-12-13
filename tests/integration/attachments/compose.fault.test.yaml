@@ -1,0 +1,40 @@
+# Optional on the isolated attachment test project.
+# The worker can lose S3 while retaining its database and broker connections.
+x-fault-env: &fault-env
+  ATTACHMENTS_TEST_FAULT_DIR: /attachments-test-faults
+x-fault-mount: &fault-mount
+  type: bind
+  source: ${ATTACHMENTS_TEST_FAULT_HOST_DIR:?create a fresh writable fault directory}
+  target: /attachments-test-faults
+
+services:
+  api:
+    environment: *fault-env
+    volumes: [*fault-mount]
+    networks:
+      default: {}
+      test_api_edge: {}
+      test_object_storage: {}
+  relay:
+    environment: *fault-env
+    volumes: [*fault-mount]
+  worker:
+    environment: *fault-env
+    volumes: [*fault-mount]
+    networks:
+      default: {}
+      test_object_storage: {}
+  attachment-cleanup:
+    networks:
+      default: {}
+      test_object_storage: {}
+  s3:
+    networks:
+      test_object_storage: {}
+  s3-init:
+    networks:
+      default: {}
+      test_object_storage: {}
+
+networks:
+  test_object_storage: {}

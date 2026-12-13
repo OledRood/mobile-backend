@@ -1,0 +1,86 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4319
+        include_metadata: true
+
+processors:
+  resource/producer:
+    attributes:
+      - key: service.name
+        from_context: metadata.x-otlp-service-name
+        action: upsert
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 96
+    spike_limit_mib: 24
+  batch:
+    timeout: 1s
+    send_batch_size: 64
+    send_batch_max_size: 128
+
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:9464
+    tls:
+      cert_file: /run/secrets/otel_tls_cert
+      key_file: /run/secrets/otel_tls_key
+      min_version: "1.2"
+    metric_expiration: 1m
+    resource_to_telemetry_conversion:
+      enabled: true
+  otlphttp/loki:
+    endpoint: https://loki:3100/otlp
+    tls:
+      ca_file: /run/secrets/backend_ca
+      cert_file: /run/secrets/collector_client_cert
+      key_file: /run/secrets/collector_client_key
+    timeout: 2s
+    sending_queue:
+      enabled: true
+      num_consumers: 1
+      queue_size: 16
+    retry_on_failure:
+      initial_interval: 1s
+      max_interval: 2s
+      max_elapsed_time: 5s
+  otlphttp/tempo:
+    endpoint: https://tempo:4318
+    tls:
+      ca_file: /run/secrets/backend_ca
+      cert_file: /run/secrets/collector_client_cert
+      key_file: /run/secrets/collector_client_key
+    timeout: 2s
+    sending_queue:
+      enabled: true
+      num_consumers: 1
+      queue_size: 16
+    retry_on_failure:
+      initial_interval: 1s
+      max_interval: 2s
+      max_elapsed_time: 5s
+
+service:
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+                without_units: true
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/producer, batch]
+      exporters: [prometheus]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/producer, batch]
+      exporters: [otlphttp/tempo]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/producer, batch]
+      exporters: [otlphttp/loki]

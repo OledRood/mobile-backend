@@ -1,0 +1,8 @@
+# Optional profiles for the auth tests, on a dedicated test stand.
+services:
+  api:
+    environment:
+      SESSION_TTL_SECONDS: "${TEST_SESSION_TTL_SECONDS:-3600}"
+      LOGIN_RATE_IP_LIMIT: "${TEST_LOGIN_RATE_IP_LIMIT:-20}"
+      LOGIN_RATE_USERNAME_LIMIT: "${TEST_LOGIN_RATE_USERNAME_LIMIT:-5}"
+      LOGIN_RATE_WINDOW_SECONDS: "${TEST_LOGIN_RATE_WINDOW_SECONDS:-60}"

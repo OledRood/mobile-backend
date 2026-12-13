@@ -1,0 +1,688 @@
+name: mobile-backend
+
+x-otel-environment: &otel-environment
+  OTEL_EXPORTER_OTLP_ENDPOINT: https://otel-collector:4318
+  OTEL_EXPORTER_OTLP_CERTIFICATE: /run/secrets/backend_ca
+  OTEL_EXPORTER_OTLP_CLIENT_BUNDLE: /run/otel-client/client.pem
+  OTEL_SERVICE_VERSION: ${OTEL_SERVICE_VERSION:-local}
+
+x-bao-environment: &bao-environment
+  BAO_ADDR: https://openbao:8200
+  BAO_CACERT: /run/secrets/backend_ca
+  BAO_APPROLE_FILE: /run/secrets/bao_approle
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    scale: 2
+    cpus: "2.0"
+    mem_limit: 512m
+    expose:
+      - "8080"
+    env_file:
+      - .env
+    environment:
+      <<: [*otel-environment, *bao-environment]
+      BAO_ROLE: api
+      SESSION_STORE: redis
+      REDIS_ADDR: redis:6379
+      S3_ENDPOINT: https://s3:9000
+      AWS_CA_BUNDLE: /run/secrets/backend_ca
+      OTEL_SERVICE_NAME: messenger-api
+      TLS_CA_FILE: /run/secrets/backend_ca
+      TLS_CERT_FILE: /run/secrets/backend_api_cert
+      TLS_KEY_FILE: /run/secrets/backend_api_key
+    secrets:
+      - source: bao_role_api
+        target: bao_approle
+      - backend_ca
+      - backend_api_cert
+      - backend_api_key
+    volumes:
+      - ./secrets/backend-tls/otel-client-api:/run/otel-client:ro
+    depends_on:
+      openbao:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres-access:
+        condition: service_completed_successfully
+      s3-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  attachment-cleanup:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: cleanup
+    command: ["cleanup", "-dry-run=${CLEANUP_DRY_RUN:-false}"]
+    cpus: "0.5"
+    mem_limit: 128m
+    env_file:
+      - .env
+    environment:
+      <<: *bao-environment
+      BAO_ROLE: maintenance
+      S3_ENDPOINT: https://s3:9000
+      AWS_CA_BUNDLE: /run/secrets/backend_ca
+    secrets:
+      - source: bao_role_maintenance
+        target: bao_approle
+      - backend_ca
+    depends_on:
+      openbao:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      postgres-access:
+        condition: service_completed_successfully
+      s3-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 20s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: relay
+    env_file: [.env]
+    environment:
+      <<: [*otel-environment, *bao-environment]
+      BAO_ROLE: relay
+      BROKER_URL: ${BROKER_URL:-amqps://rabbitmq:5671/messenger}
+      BROKER_CA_FILE: /run/secrets/backend_ca
+      BROKER_CERT_FILE: /run/secrets/broker_client_cert
+      BROKER_KEY_FILE: /run/secrets/broker_client_key
+      OTEL_SERVICE_NAME: messenger-relay
+    secrets:
+      - source: bao_role_relay
+        target: bao_approle
+      - backend_ca
+      - source: broker_relay_cert
+        target: broker_client_cert
+      - source: broker_relay_key
+        target: broker_client_key
+    volumes:
+      - ./secrets/backend-tls/otel-client-relay:/run/otel-client:ro
+    depends_on:
+      openbao:
+        condition: service_healthy
+      postgres-access:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    cpus: "0.5"
+    mem_limit: 128m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    env_file: [.env]
+    environment:
+      <<: [*otel-environment, *bao-environment]
+      BAO_ROLE: worker
+      BROKER_URL: ${BROKER_URL:-amqps://rabbitmq:5671/messenger}
+      BROKER_CA_FILE: /run/secrets/backend_ca
+      BROKER_CERT_FILE: /run/secrets/broker_client_cert
+      BROKER_KEY_FILE: /run/secrets/broker_client_key
+      OTEL_SERVICE_NAME: messenger-worker
+      S3_ENDPOINT: https://s3:9000
+      AWS_CA_BUNDLE: /run/secrets/backend_ca
+    secrets:
+      - source: bao_role_worker
+        target: bao_approle
+      - backend_ca
+      - source: broker_worker_cert
+        target: broker_client_cert
+      - source: broker_worker_key
+        target: broker_client_key
+    volumes:
+      - ./secrets/backend-tls/otel-client-worker:/run/otel-client:ro
+    depends_on:
+      openbao:
+        condition: service_healthy
+      postgres-access:
+        condition: service_completed_successfully
+      s3-init:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+    cpus: "2.0"
+    mem_limit: 1536m
+    read_only: true
+    tmpfs:
+      - /tmp:size=768m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+  openbao:
+    image: openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    entrypoint: ["/usr/bin/bao"]
+    command: ["server", "-config=/openbao/config/server.hcl"]
+    environment:
+      BAO_ADDR: https://openbao:8200
+      BAO_CACERT: /run/secrets/backend_ca
+    ports:
+      - "127.0.0.1:${OPENBAO_PORT:-18200}:8200"
+    secrets: [backend_ca, openbao_tls_cert, openbao_tls_key]
+    volumes:
+      - openbao_data:/openbao/file
+      - ./infra/openbao/server.hcl:/openbao/config/server.hcl:ro
+    healthcheck:
+      test: ["CMD", "bao", "status"]
+      interval: 3s
+      timeout: 3s
+      retries: 5
+    cpus: "0.5"
+    mem_limit: 256m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.2.5-alpine@sha256:d4a3806070111cc69130a6542aa4049b612789852ef11fc3862abc94631b2572
+    hostname: rabbitmq
+    secrets:
+      - rabbitmq_tls_cert
+      - rabbitmq_tls_key
+      - broker_client_ca
+      - rabbitmq_definitions
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-lab.conf:ro
+      - ./infra/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
+    mem_limit: 768m
+    cpus: "1.0"
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  lb:
+    image: haproxy:3.2.24-alpine@sha256:1aca32ee932b96d2a75f1882909325839dd23c138ba9c6fd26e4d88179f30f13
+    cpus: "1.0"
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:${HTTPS_PORT:-8443}:8443"
+    volumes:
+      - ./infra/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    secrets:
+      - ingress_tls
+      - backend_ca
+      - backend_lb_tls
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.migrate
+    cpus: "1.0"
+    mem_limit: 256m
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+    secrets:
+      - database_url
+      - backend_ca
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    stop_grace_period: 20s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  postgres-access:
+    image: postgres:18@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722
+    entrypoint: ["/bin/sh", "/provision.sh"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    secrets:
+      - backend_ca
+      - postgres_password
+      - postgres_api_password
+      - postgres_worker_password
+      - postgres_relay_password
+      - postgres_maintenance_password
+    volumes:
+      - ./infra/postgres/provision.sh:/provision.sh:ro
+      - ./infra/postgres/provision.sql:/provision.sql:ro
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  postgres:
+    image: postgres:18@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722
+    cpus: "2.0"
+    mem_limit: 512m
+    entrypoint: ["/bin/sh", "/lab-start.sh"]
+    environment:
+      POSTGRES_DB: messenger
+      POSTGRES_USER: messenger
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+      - backend_ca
+      - postgres_tls_cert
+      - postgres_tls_key
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-15487}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./infra/postgres/start.sh:/lab-start.sh:ro
+      - ./infra/postgres/pg_hba.conf:/etc/postgresql/lab-pg_hba.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=$$(cat /run/secrets/postgres_password) PGSSLMODE=verify-full PGSSLROOTCERT=/run/secrets/backend_ca pg_isready -h postgres -U messenger -d messenger"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+  redis:
+    image: redis:7.4-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    cpus: "0.5"
+    mem_limit: 128m
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --port
+      - "0"
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /run/secrets/redis_tls_cert
+      - --tls-key-file
+      - /run/secrets/redis_tls_key
+      - --tls-ca-cert-file
+      - /run/secrets/backend_ca
+      - --tls-auth-clients
+      - "no"
+      - --aclfile
+      - /run/secrets/redis_acl
+    secrets:
+      - backend_ca
+      - redis_tls_cert
+      - redis_tls_key
+      - redis_acl
+      - redis_password
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/secrets/redis_password) redis-cli -h redis --tls --cacert /run/secrets/backend_ca --user messenger ping | grep -qx PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  s3:
+    image: rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+    cpus: "1.0"
+    mem_limit: 512m
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ACCESS_KEY_FILE: /run/secrets/rustfs_root_access_key
+      RUSTFS_SECRET_KEY_FILE: /run/secrets/rustfs_root_secret_key
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_TLS_PATH: /run/secrets
+    secrets:
+      - rustfs_root_access_key
+      - rustfs_root_secret_key
+      - backend_ca
+      - source: s3_tls_cert
+        target: rustfs_cert.pem
+      - source: s3_tls_key
+        target: rustfs_key.pem
+    volumes:
+      - rustfs_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --cacert /run/secrets/backend_ca --resolve s3:9000:127.0.0.1 -fsS https://s3:9000/health/ready >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  s3-init:
+    image: rustfs/rc:v0.1.30@sha256:1296510ec27800668d26a8bdca6251e587086187a9368c7b80134a169e8a3bb8
+    cpus: "0.5"
+    mem_limit: 128m
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+    environment:
+      HOME: /tmp
+      S3_BUCKET: messenger-attachments
+      S3_REGION: us-east-1
+      S3_ENDPOINT: https://s3:9000
+      SSL_CERT_FILE: /run/secrets/backend_ca
+    secrets:
+      - rustfs_root_access_key
+      - rustfs_root_secret_key
+      - s3_access_key_id
+      - s3_secret_access_key
+      - s3_worker_access_key_id
+      - s3_worker_secret_access_key
+      - s3_maintenance_access_key_id
+      - s3_maintenance_secret_access_key
+      - backend_ca
+    volumes:
+      - ./infra/s3/bootstrap.sh:/bootstrap.sh:ro
+    depends_on:
+      s3:
+        condition: service_healthy
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:uid=100,gid=101,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.131.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    environment:
+      GOMEMLIMIT: 120MiB
+    networks: [default, telemetry]
+    secrets: [backend_ca, otel_tls_cert, otel_tls_key, collector_client_cert, collector_client_key]
+    volumes:
+      - ./infra/otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    mem_limit: 256m
+    cpus: "0.75"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  otel-metrics:
+    image: haproxy:3.2.24-alpine@sha256:1aca32ee932b96d2a75f1882909325839dd23c138ba9c6fd26e4d88179f30f13
+    network_mode: service:otel-collector
+    depends_on:
+      otel-collector:
+        condition: service_started
+        restart: true
+    volumes:
+      - ./infra/otel/metrics-proxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    secrets:
+      - otel_ingest_ca
+      - otel_revoked_fingerprints
+      - otel_tls_cert
+      - source: otel_tls_key
+        target: otel_tls_cert.key
+    mem_limit: 64m
+    cpus: "0.25"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.config.file=/etc/prometheus/web.yaml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=24h
+      - --storage.tsdb.retention.size=512MB
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9097}:9090"]
+    networks: [telemetry]
+    secrets: [backend_ca, prometheus_tls_cert, prometheus_tls_key, telemetry_client_ca]
+    volumes:
+      - ./infra/otel/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/otel/alerts.yaml:/etc/prometheus/alerts.yaml:ro
+      - ./infra/otel/prometheus-web.yaml:/etc/prometheus/web.yaml:ro
+      - prometheus_data:/prometheus
+    mem_limit: 256m
+    cpus: "0.75"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.5.0
+    command: ["-config.file=/etc/loki/lab.yaml"]
+    ports: ["127.0.0.1:${LOKI_PORT:-3107}:3100"]
+    networks: [telemetry]
+    secrets: [loki_tls_cert, loki_tls_key, telemetry_client_ca]
+    volumes:
+      - ./infra/otel/loki.yaml:/etc/loki/lab.yaml:ro
+      - loki_data:/loki
+    mem_limit: 384m
+    cpus: "0.75"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  tempo:
+    image: grafana/tempo:2.8.1
+    command: ["-config.file=/etc/tempo/lab.yaml"]
+    ports: ["127.0.0.1:${TEMPO_PORT:-3207}:3200"]
+    networks: [telemetry]
+    secrets: [tempo_tls_cert, tempo_tls_key, telemetry_client_ca]
+    volumes:
+      - ./infra/otel/tempo.yaml:/etc/tempo/lab.yaml:ro
+      - tempo_data:/var/tempo
+    mem_limit: 384m
+    cpus: "0.75"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.3.1
+    entrypoint: ["/bin/sh", "/lab-start.sh"]
+    environment:
+      GF_SERVER_PROTOCOL: https
+      GF_SERVER_CERT_FILE: /run/secrets/grafana_tls_cert
+      GF_SERVER_CERT_KEY: /run/secrets/grafana_tls_key
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3007}:3000"]
+    networks: [telemetry]
+    secrets: [backend_ca, grafana_tls_cert, grafana_tls_key, grafana_admin_password, grafana_client_cert, grafana_client_key]
+    volumes:
+      - ./infra/otel/grafana/start.sh:/lab-start.sh:ro
+      - ./infra/otel/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/otel/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    mem_limit: 256m
+    cpus: "0.75"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    restart: unless-stopped
+
+secrets:
+  openbao_tls_cert:
+    file: ./secrets/backend-tls/openbao/tls.crt
+  openbao_tls_key:
+    file: ./secrets/backend-tls/openbao/tls.key
+  bao_role_api:
+    file: ./secrets/openbao-roles/api.json
+  bao_role_worker:
+    file: ./secrets/openbao-roles/worker.json
+  bao_role_relay:
+    file: ./secrets/openbao-roles/relay.json
+  bao_role_maintenance:
+    file: ./secrets/openbao-roles/maintenance.json
+  otel_revoked_fingerprints:
+    file: ./secrets/backend-tls/otel-ingest-ca/revoked.sha256
+  otel_ingest_ca:
+    file: ./secrets/backend-tls/otel-ingest-ca/trust.pem
+  grafana_admin_password:
+    file: ./secrets/grafana_admin_password
+  telemetry_client_ca:
+    file: ./secrets/backend-tls/telemetry-client-ca/ca.crt
+  collector_client_cert:
+    file: ./secrets/backend-tls/collector-export/tls.crt
+  collector_client_key:
+    file: ./secrets/backend-tls/collector-export/tls.key
+  grafana_client_cert:
+    file: ./secrets/backend-tls/grafana-query/tls.crt
+  grafana_client_key:
+    file: ./secrets/backend-tls/grafana-query/tls.key
+  otel_tls_cert:
+    file: ./secrets/backend-tls/otel-collector/tls.crt
+  otel_tls_key:
+    file: ./secrets/backend-tls/otel-collector/tls.key
+  prometheus_tls_cert:
+    file: ./secrets/backend-tls/prometheus/tls.crt
+  prometheus_tls_key:
+    file: ./secrets/backend-tls/prometheus/tls.key
+  loki_tls_cert:
+    file: ./secrets/backend-tls/loki/tls.crt
+  loki_tls_key:
+    file: ./secrets/backend-tls/loki/tls.key
+  tempo_tls_cert:
+    file: ./secrets/backend-tls/tempo/tls.crt
+  tempo_tls_key:
+    file: ./secrets/backend-tls/tempo/tls.key
+  grafana_tls_cert:
+    file: ./secrets/backend-tls/grafana/tls.crt
+  grafana_tls_key:
+    file: ./secrets/backend-tls/grafana/tls.key
+  ingress_tls:
+    file: ./secrets/ingress-tls/haproxy.pem
+  backend_ca:
+    file: ./secrets/backend-tls/ca/ca.crt
+  backend_api_cert:
+    file: ./secrets/backend-tls/api/tls.crt
+  backend_api_key:
+    file: ./secrets/backend-tls/api/tls.key
+  backend_lb_tls:
+    file: ./secrets/backend-tls/lb.pem
+  rabbitmq_tls_cert:
+    file: ./secrets/backend-tls/rabbitmq/tls.crt
+  rabbitmq_tls_key:
+    file: ./secrets/backend-tls/rabbitmq/tls.key
+  broker_client_ca:
+    file: ./secrets/backend-tls/broker-client-ca/ca.crt
+  broker_worker_cert:
+    file: ./secrets/backend-tls/broker-worker/tls.crt
+  broker_worker_key:
+    file: ./secrets/backend-tls/broker-worker/tls.key
+  broker_relay_cert:
+    file: ./secrets/backend-tls/broker-relay/tls.crt
+  broker_relay_key:
+    file: ./secrets/backend-tls/broker-relay/tls.key
+  rabbitmq_definitions:
+    file: ./secrets/rabbitmq_definitions.json
+  database_url:
+    file: ./secrets/database_url
+  postgres_password:
+    file: ./secrets/postgres_password
+  postgres_api_password:
+    file: ./secrets/postgres_api_password
+  postgres_worker_password:
+    file: ./secrets/postgres_worker_password
+  postgres_relay_password:
+    file: ./secrets/postgres_relay_password
+  postgres_maintenance_password:
+    file: ./secrets/postgres_maintenance_password
+  postgres_tls_cert:
+    file: ./secrets/backend-tls/postgres/tls.crt
+  postgres_tls_key:
+    file: ./secrets/backend-tls/postgres/tls.key
+  redis_tls_cert:
+    file: ./secrets/backend-tls/redis/tls.crt
+  redis_tls_key:
+    file: ./secrets/backend-tls/redis/tls.key
+  redis_acl:
+    file: ./secrets/redis.acl
+  redis_password:
+    file: ./secrets/redis_password
+  rustfs_root_access_key:
+    file: ./secrets/rustfs_root_access_key
+  rustfs_root_secret_key:
+    file: ./secrets/rustfs_root_secret_key
+  s3_access_key_id:
+    file: ./secrets/s3_access_key_id
+  s3_secret_access_key:
+    file: ./secrets/s3_secret_access_key
+  s3_worker_access_key_id:
+    file: ./secrets/s3_worker_access_key_id
+  s3_worker_secret_access_key:
+    file: ./secrets/s3_worker_secret_access_key
+  s3_maintenance_access_key_id:
+    file: ./secrets/s3_maintenance_access_key_id
+  s3_maintenance_secret_access_key:
+    file: ./secrets/s3_maintenance_secret_access_key
+  s3_tls_cert:
+    file: ./secrets/backend-tls/s3/tls.crt
+  s3_tls_key:
+    file: ./secrets/backend-tls/s3/tls.key
+
+volumes:
+  openbao_data:
+  rabbitmq_data:
+  postgres_data:
+  redis_data:
+  rustfs_data:
+  prometheus_data:
+  loki_data:
+  tempo_data:
+  grafana_data:
+
+networks:
+  telemetry:
